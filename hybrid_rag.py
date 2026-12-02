@@ -1,23 +1,25 @@
 """
-Phase 2: Hybrid RAG Engine (BM25 Lexical + Dense Vector + RRF + Provenance)
-===========================================================================
-Implements CCAR-F Certification & Production RAG Interview Concepts:
+MedGuard AI — Hybrid RAG Engine (BM25 Lexical + Dense Vector + RRF + Provenance)
+================================================================================
+Core Retrieval & Provenance Concepts Implemented:
 1. Structure-Aware Section Chunking:
    - Chunks official US FDA SPL labels by clinical section (boxed_warning,
      drug_interactions, contraindications, dosage) with metadata provenance
-     instead of naive fixed-character slicing.
-2. True Okapi BM25 (Lexical / Sparse Retrieval):
-   - Excels at exact medical identifiers (CYP2C9, eGFR 30, INR 2.0-3.0).
+     rather than fixed-character slicing that splits safety warnings mid-sentence.
+2. Okapi BM25 (Sparse Lexical Retrieval):
+   - Captures exact medical identifiers, enzyme codes, and numeric thresholds
+     (e.g., CYP2C9, eGFR 30, INR 2.0-3.0).
 3. Semantic Vector Retrieval (Cosine Similarity):
-   - Uses TF-IDF + char/word semantic vectors (with optional Gemini embedding hook)
-     to capture paraphrased clinical intent ("stomach bleed" <-> "GI hemorrhage").
+   - Uses TF-IDF word/bigram vectors with clinical synonym expansion to match
+     lay paraphrases ("stomach bleed" <-> "gastrointestinal hemorrhage").
 4. Reciprocal Rank Fusion (RRF):
-   - Combines BM25 + Vector ranks via RRF(d) = 1/(k + rank_bm25) + 1/(k + rank_vec).
-5. Provenance Tracking & Explicit Conflict Resolution (CCAR-F Lessons 119-120):
-   - Every retrieved chunk carries inline claim-to-source pointers.
-   - Detects conflicting clinical thresholds across sources, applies an explicit
-     policy ('prefer_authoritative', 'prefer_newer', or 'escalate_to_human'),
-     and logs every conflict to logs/conflict_audit.jsonl.
+   - Merges unbounded BM25 scores and bounded [0,1] cosine scores cleanly using
+     rank positions: RRF(d) = 1/(k + rank_bm25) + 1/(k + rank_vec), where k=60.
+5. Inline Provenance & Deterministic Conflict Resolution:
+   - Every chunk carries inline claim-to-source metadata (`source_id`, `authority_rank`, `effective_date`).
+   - Detects conflicting clinical thresholds across sources, resolves via an explicit
+     policy ('prefer_authoritative', 'prefer_newer', or 'escalate_to_human'), and
+     writes an immutable audit record to `logs/conflict_audit.jsonl`.
 """
 
 from __future__ import annotations
@@ -151,9 +153,9 @@ class HybridClinicalRAG:
 
     def _seed_baseline_knowledge(self) -> None:
         """
-        Seeds the index with official FDA SPL sections AND one intentionally
-        outdated legacy clinic note so we can demonstrate CCAR-F Lesson 120
-        (Provenance Conflict Detection & Explicit Resolution).
+        Seeds the index with authoritative US FDA SPL sections alongside an older
+        2019 legacy clinic note so conflict detection and authority-based resolution
+        can be verified deterministically.
         """
         initial_chunks = [
             ProvenanceChunk(
@@ -200,7 +202,7 @@ class HybridClinicalRAG:
                 effective_date="2025-08-19",
                 numeric_thresholds=["egfr below 30", "egfr between 30 and 45"],
             ),
-            # Deliberate older/lower-authority conflicting source to demonstrate Lesson 120!
+            # Older lower-authority source included to test provenance conflict resolution
             ProvenanceChunk(
                 chunk_id="legacy-note-metformin-2019",
                 drug_name="metformin",
@@ -299,11 +301,11 @@ class HybridClinicalRAG:
         policy: Literal["prefer_authoritative", "prefer_newer", "escalate_to_human"] = "prefer_authoritative",
     ) -> List[Dict[str, Any]]:
         """
-        CCAR-F Lesson 120:
-        Detects when two retrieved chunks for the same drug contain conflicting
-        numeric thresholds (e.g., eGFR < 30 vs eGFR < 60).
-        Applies an explicit resolution policy (never silently averages!) and
-        logs every detected conflict to logs/conflict_audit.jsonl.
+        Provenance Conflict Detection & Resolution:
+        Inspects retrieved chunks for the same medication to detect disagreeing
+        numeric clinical thresholds (e.g., eGFR < 30 vs eGFR < 60).
+        Applies an explicit resolution rule rather than allowing an LLM to average
+        contradictory thresholds, and records every conflict in `logs/conflict_audit.jsonl`.
         """
         conflicts: List[Dict[str, Any]] = []
         by_drug: Dict[str, List[ProvenanceChunk]] = {}
@@ -345,7 +347,7 @@ class HybridClinicalRAG:
                     }
                     conflicts.append(conflict_record)
 
-                    # Lesson 120: Log every detected conflict even after it is resolved!
+                    # Persist conflict audit record even after resolution for clinical traceability
                     with open(CONFLICT_AUDIT_LOG, "a", encoding="utf-8") as f:
                         f.write(json.dumps(conflict_record) + "\n")
 
@@ -425,7 +427,7 @@ if __name__ == "__main__":
     test_queries = [
         ("Exact Identifier Test (BM25 Shines)", "CYP2C9 warfarin dose reduction 30%"),
         ("Paraphrased Intent Test (Vector Shines)", "stomach bleed from painkiller with blood thinner"),
-        ("Conflict Resolution Test (Lesson 120)", "metformin kidney eGFR contraindication threshold"),
+        ("Conflict Resolution Test (Authority Precedence)", "metformin kidney eGFR contraindication threshold"),
     ]
 
     for label, q in test_queries:

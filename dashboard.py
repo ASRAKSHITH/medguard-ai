@@ -349,7 +349,7 @@ HTML_PAGE = """<!DOCTYPE html>
             Run Batch
           </button>
         </div>
-        <p class="text-xs text-slate-400">Demonstrates Lesson 34: returning <code class="text-purple-300">partial_success</code> with separate succeeded &amp; failed lists.</p>
+        <p class="text-xs text-slate-400">Returns <code class="text-purple-300">partial_success</code> with separate succeeded &amp; failed lists so completed lookups are preserved.</p>
       </div>
     </div>
 
@@ -412,7 +412,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <div class="flex flex-wrap gap-2 text-xs">
         <button onclick="quickRag('CYP2C9 warfarin dose reduction 30%')" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700">Exact Code (BM25 Shines)</button>
         <button onclick="quickRag('stomach bleed from painkiller with blood thinner')" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700">Paraphrase (Vector Shines)</button>
-        <button onclick="quickRag('metformin kidney eGFR contraindication threshold')" class="px-2.5 py-1 rounded bg-amber-900/50 text-amber-300 border border-amber-700/50 hover:bg-amber-900">Conflicting Sources (Lesson 120)</button>
+        <button onclick="quickRag('metformin kidney eGFR contraindication threshold')" class="px-2.5 py-1 rounded bg-amber-900/50 text-amber-300 border border-amber-700/50 hover:bg-amber-900">Conflicting Sources (Authority Precedence)</button>
       </div>
 
       <div id="rag-conflict-banner" class="hidden p-3 rounded-lg bg-amber-950/60 border border-amber-600 text-amber-200 text-xs space-y-1"></div>

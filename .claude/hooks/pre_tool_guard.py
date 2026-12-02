@@ -1,9 +1,9 @@
 """
-CCAR-F Domain 3 (Lessons 70-72): PreToolUse Guard Hook
-======================================================
-Deterministically inspects Bash commands BEFORE execution:
+Pre-Execution Shell Guard Hook (`PreToolUse`)
+=============================================
+Deterministically inspects shell commands BEFORE execution:
 - Exit code 0  -> Allow command to run.
-- Exit code 1  -> BLOCK command immediately (any non-zero exit blocks!).
+- Exit code 1  -> Block command immediately before side effects occur.
 """
 
 import os

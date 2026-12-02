@@ -1,18 +1,22 @@
 """
-Phase 3: LangChain & LangGraph Multi-Step Clinical Safety Agent
-===============================================================
-Implements:
-1. Stateful LangGraph Workflow (`StateGraph` + `MemorySaver` Checkpointer).
-2. Persistent Patient Fact Block (`patient_facts`) + Per-Field Confidence Scores
-   (CCAR-F Lessons 100-101 & 115-116).
-3. Deterministic Code-Layer Safety Gates (CCAR-F Lessons 25-26):
-   - Hard clinical rules enforced in Python (not prompt-only guardrails).
+MedGuard AI — LangChain & LangGraph Multi-Step Clinical Safety Agent
+====================================================================
+Core Agentic Architecture Concepts Implemented:
+1. Stateful Graph Orchestration (`StateGraph` + `MemorySaver` Checkpointer):
+   - Models multi-step clinical evaluation as an explicit state machine keyed by `thread_id`.
+2. Persistent Fact Block & Per-Field Confidence Scoring:
+   - Stores extracted patient variables (`patient_facts`) separately from narrative text
+     so numeric values (age, eGFR) are never lost across turns.
+   - Tracks confidence per extracted field (`field_confidences`) so uncertain fields
+     (< 0.75) trigger targeted human review rather than hiding behind an aggregate score.
+3. Deterministic Code-Layer Safety Gates:
+   - Enforces non-negotiable clinical rules in Python (`Metformin` + `eGFR < 30`,
+     `Warfarin + NSAID`) instead of relying solely on probabilistic prompt instructions.
 4. Human-in-the-Loop (HITL) Interrupt (`interrupt_before=["human_review"]`):
-   - Pauses graph execution before issuing advice on MAJOR/CONTRAINDICATED
-     interactions or low-confidence extractions (< 0.75).
-5. Stratified Human Review Queue (`logs/human_review_queue.jsonl`, Lessons 117-118).
-6. Inline Provenance Counterfactual Synthesis (uses Gemini via LangChain if
-   GOOGLE_API_KEY is configured, with deterministic evidence-grounded fallback).
+   - Freezes graph execution at a saved checkpoint whenever `CONTRAINDICATED` / `MAJOR`
+     severity or low field confidence is detected, resuming only after clinician sign-off.
+5. Stratified Human Review Queue (`logs/human_review_queue.jsonl`):
+   - Logs escalated cases stratified by clinical severity and field uncertainty.
 """
 
 from __future__ import annotations
@@ -51,15 +55,15 @@ rag_engine = HybridClinicalRAG()
 # ============================================================================
 class MedGuardState(TypedDict):
     user_query: str
-    # Persistent structured fact block (Lesson 100: survives multi-turn summary!)
+    # Persistent structured fact block (survives multi-turn summarization without losing numbers)
     patient_facts: Dict[str, Any]
-    # Per-field confidence scores (Lesson 115: route on the field, not the record!)
+    # Per-field confidence scores (enables routing on individual uncertain fields)
     field_confidences: Dict[str, float]
     low_confidence_fields: List[str]
-    # Evidence retrieved from Phase 1 MCP + Phase 2 Hybrid RAG
+    # Evidence retrieved from MCP Server + Hybrid RAG
     mcp_evidence: Dict[str, Any]
     rag_evidence: Dict[str, Any]
-    # Deterministic code-layer safety gate verdict (Lesson 25-26)
+    # Deterministic code-layer safety gate verdict
     severity: Literal["SAFE", "MODERATE", "MAJOR", "CONTRAINDICATED"]
     safety_alerts: List[str]
     requires_human_review: bool
@@ -172,12 +176,14 @@ def gather_evidence(state: MedGuardState) -> Dict[str, Any]:
 
 
 # ============================================================================
-# 4. NODE 3: DETERMINISTIC CODE-LAYER SAFETY GATE (CCAR-F LESSONS 25-26)
+# 4. NODE 3: DETERMINISTIC CODE-LAYER SAFETY GATE
 # ============================================================================
 def deterministic_safety_gate(state: MedGuardState) -> Dict[str, Any]:
     """
-    Hard programmatic clinical rules enforced in Python regardless of LLM output.
-    Determines whether execution MUST pause for Human-in-the-Loop review.
+    Programmatic Clinical Safety Gate:
+    Evaluates extracted patient facts against hard clinical contraindications in Python
+    so life-critical boundaries run deterministically regardless of model phrasing.
+    Flags high-severity or low-confidence cases for Human-in-the-Loop escalation.
     """
     facts = state["patient_facts"]
     drugs = {facts["primary_drug"], facts["secondary_drug"]}
@@ -233,7 +239,7 @@ def deterministic_safety_gate(state: MedGuardState) -> Dict[str, Any]:
     review_reason = " | ".join(reasons) if reasons else "Auto-approved (low risk & high confidence)"
 
     if requires_hr:
-        # Lesson 117-118: Log stratified review queue ticket
+        # Append escalated case to the stratified human review queue log
         ticket = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "severity": severity,
@@ -266,8 +272,8 @@ def route_after_safety_gate(state: MedGuardState) -> str:
 def human_review(state: MedGuardState) -> Dict[str, Any]:
     """
     Graph pauses BEFORE this node via `interrupt_before=["human_review"]`.
-    Once a clinician approves/modifies/rejects and resumes the thread, this node
-    records the resolution back into state (closing the escalation loop, Lesson 105).
+    Once a clinician approves, modifies, or rejects the alert and resumes the thread,
+    this node injects the reviewer's resolution back into the active graph state.
     """
     decision = state.get("human_decision") or "APPROVED_WITH_CAUTION"
     notes = state.get("human_notes") or "Clinician reviewed safety gate alerts and authorized counterfactual output."
@@ -321,7 +327,7 @@ def synthesize_decision(state: MedGuardState) -> Dict[str, Any]:
 
     conflict_note = ""
     if conflicts:
-        conflict_note = f"\n\n### Provenance Conflict Resolved (Lesson 120)\n- {conflicts[0]['resolution_summary']}"
+        conflict_note = f"\n\n### Provenance Conflict Resolution\n- {conflicts[0]['resolution_summary']}"
 
     hitl_note = ""
     if state.get("requires_human_review"):

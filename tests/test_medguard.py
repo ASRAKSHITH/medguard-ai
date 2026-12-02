@@ -3,9 +3,9 @@ MedGuard AI — Full 4-Phase Automated Test Suite (CI/CD Quality Gate)
 ====================================================================
 Tests:
 1. Phase 1 (MCP): Verbose FDA payload trimming & Trim Audit Log.
-2. Phase 2 (Hybrid RAG): BM25 + Vector + RRF ranking & Lesson 120 Conflict Resolution.
+2. Phase 2 (Hybrid RAG): BM25 + Vector + RRF ranking & Provenance Conflict Resolution.
 3. Phase 3 (LangGraph): Deterministic safety gates, Per-Field Confidence, HITL pause & resume.
-4. Phase 4 (DevOps & Domain 3): Prometheus metrics payload & PreToolUse Hook exit codes (0 vs 1).
+4. Phase 4 (Observability & Guard Hooks): Prometheus metrics payload & PreToolUse Hook exit codes (0 vs 1).
 """
 
 import importlib.util
@@ -71,7 +71,7 @@ class TestMedGuardAllPhases(unittest.TestCase):
         self.assertEqual(res["state"]["severity"], "SAFE")
 
     def test_phase4_prometheus_metrics_and_pretooluse_hook(self):
-        """Phase 4 & Domain 3: Verify Prometheus export and PreToolUse exit codes (0 allow vs 1 block)."""
+        """Phase 4: Verify Prometheus metrics export and PreToolUse shell guard exit codes (0 allow vs 1 block)."""
         ops_tracker.record("/api/test", "unit_test", 12.5, status="ok")
         payload, content_type = get_prometheus_payload()
         self.assertIn(b"medguard_requests_total", payload)

@@ -1,20 +1,25 @@
 """
-Phase 1: Real Python MCP Server for Live US FDA Drug Safety (MedGuard AI)
-=========================================================================
-Implements CCAR-F Certification Concepts:
-1. Three-Step MCP Pattern (Lesson 39): Instantiate -> Register before run() -> Start event loop.
-2. Three MCP Primitives (Lessons 37-42):
-   - @mcp.tool()     -> Model-controlled (fetch_fda_drug_label, fetch_fda_adverse_events)
-   - @mcp.resource() -> Application-controlled (medguard://guidelines/high-risk-interactions)
-   - @mcp.prompt()   -> User-controlled (clinical_interaction_prompt)
-3. Verbose Tool Output Trimming + Trim Audit Log (Lessons 102-103):
-   - Raw OpenFDA responses contain 50+ fields (~50KB). We filter to an explicit clinical
-     allowlist and log every discarded field to logs/trim_audit.jsonl.
-4. Distinguishing empty_result vs. access_failure (Lessons 108-109):
-   - Maps HTTP outcomes to a strict status enum: 'success', 'empty_result', 'access_failure'.
-   - Retry policy follows status: 'access_failure' is retryable; 'empty_result' never retries.
-5. Explicit Fallback Degradation Flag (Lesson 24):
-   - Signals 'degraded_fallback: True' if live network is unreachable and verified FDA snapshot is used.
+MedGuard AI — Python MCP Server for Live US FDA Drug Safety
+===========================================================
+Core Architectural Concepts Implemented:
+1. Three-Step MCP Server Lifecycle:
+   - Instantiate server -> Register capabilities before run() -> Start STDIO event loop.
+   - All tools/resources/prompts are registered prior to handshake so capability discovery
+     locks in a deterministic contract.
+2. Three MCP Primitives (Separated by Control Boundary):
+   - @mcp.tool()     -> Model-controlled actions (fetch_fda_drug_label, batch_check_drug_labels)
+   - @mcp.resource() -> Application-controlled context (medguard://guidelines/clinical-severity-tiers)
+   - @mcp.prompt()   -> User-controlled workflow starter (counterfactual-medication-safety)
+3. Verbose Tool Output Trimming & Auditability:
+   - Raw OpenFDA responses often exceed 100 KB+ per drug due to packaging/NDC metadata.
+     We filter payloads to an explicit clinical safety allowlist (~96% size reduction)
+     and append every discarded field name to `logs/trim_audit.jsonl`.
+4. Typed Tool Outcome Semantics (`empty_result` vs. `access_failure`):
+   - Maps HTTP outcomes to an explicit status enum ('success', 'empty_result', 'access_failure')
+     so callers retry transient outages without retrying confirmed zero-match queries.
+5. Explicit Degradation Signaling:
+   - Sets `degraded_fallback: True` whenever a verified local FDA snapshot is served during
+     upstream network unavailability.
 """
 
 import asyncio
@@ -259,7 +264,7 @@ except ImportError:
 
 
 # ============================================================================
-# STEP 1 (Lesson 39): Instantiate the MCP Server
+# STEP 1: Instantiate the MCP Server
 # ============================================================================
 mcp = FastMCP("medguard-openfda-mcp-server")
 
@@ -268,7 +273,7 @@ LOG_DIR = BASE_DIR / "logs"
 LOG_DIR.mkdir(exist_ok=True)
 TRIM_AUDIT_LOG = LOG_DIR / "trim_audit.jsonl"
 
-# Explicit Clinical Field Allowlist (Lesson 102-103: Field-level filtering)
+# Explicit Clinical Field Allowlist (Field-level context hygiene)
 ALLOWED_LABEL_FIELDS = [
     "boxed_warning",
     "contraindications",
@@ -358,10 +363,11 @@ VERIFIED_FDA_SNAPSHOTS: Dict[str, Dict[str, Any]] = {
 
 def _trim_and_audit_fda_record(drug_name: str, raw_record: Dict[str, Any]) -> Dict[str, Any]:
     """
-    CCAR-F Lesson 102 & 103:
-    1. Deterministically filters a verbose API payload using an explicit field allowlist.
-    2. Logs every discarded field to `logs/trim_audit.jsonl` so engineers can diagnose
-       if the allowlist ever becomes too narrow.
+    Context Hygiene & Field-Level Filtering:
+    1. Deterministically strips non-clinical packaging/NDC fields from verbose OpenFDA JSON
+       using `ALLOWED_LABEL_FIELDS` so irrelevant tokens do not crowd LLM attention.
+    2. Appends an audit entry to `logs/trim_audit.jsonl` recording raw vs. trimmed byte size
+       and the exact list of discarded fields to diagnose overly strict allowlists.
     """
     raw_bytes = len(json.dumps(raw_record))
     openfda_meta = raw_record.get("openfda") or {}
@@ -387,7 +393,7 @@ def _trim_and_audit_fda_record(drug_name: str, raw_record: Dict[str, Any]) -> Di
     trimmed_bytes = len(json.dumps(trimmed))
     reduction_pct = round((1.0 - (trimmed_bytes / max(raw_bytes, 1))) * 100, 1)
 
-    # Lesson 103: Always write a Trim Audit Log recording discarded fields
+    # Persist Trim Audit Log entry recording all discarded fields
     audit_entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "tool": "fetch_fda_drug_label",
@@ -412,7 +418,8 @@ def _trim_and_audit_fda_record(drug_name: str, raw_record: Dict[str, Any]) -> Di
 
 def _sync_fetch_openfda_label(drug_name: str) -> Dict[str, Any]:
     """
-    Synchronous worker (run via run_in_executor so async event loop is never blocked).
+    Synchronous HTTP worker executed inside a background thread pool (`run_in_executor`)
+    so blocking socket I/O never stalls the main asyncio MCP server loop.
     Queries Live US FDA API: https://api.fda.gov/drug/label.json
     """
     clean_name = drug_name.strip().lower()
@@ -434,7 +441,7 @@ def _sync_fetch_openfda_label(drug_name: str) -> Dict[str, Any]:
             return {"_http_outcome": "success", "record": results[0], "live_api": True}
 
     except urllib.error.HTTPError as e:
-        # Lesson 108: HTTP 404 from OpenFDA means query reached FDA and 0 matches exist!
+        # HTTP 404 from OpenFDA means the request reached FDA and confirmed 0 matching drugs exist
         if e.code == 404:
             return {"_http_outcome": "empty_result", "http_code": 404}
         return {"_http_outcome": "access_failure", "http_code": e.code, "reason": str(e)}
@@ -444,7 +451,7 @@ def _sync_fetch_openfda_label(drug_name: str) -> Dict[str, Any]:
 
 
 # ============================================================================
-# STEP 2 (Lessons 39-42): Register Tools, Resources, and Prompts BEFORE run()
+# STEP 2: Register Tools, Resources, and Prompts BEFORE run()
 # ============================================================================
 
 @mcp.tool()
@@ -456,7 +463,7 @@ async def fetch_fda_drug_label(drug_name: str, simulate_outage: bool = False) ->
     """
     clean_key = drug_name.strip().lower()
 
-    # Lesson 40: Keep tool handler async; offload blocking HTTP call to executor
+    # Keep tool handler non-blocking by offloading synchronous HTTP request to thread pool
     loop = asyncio.get_running_loop()
     if simulate_outage:
         outcome = {"_http_outcome": "access_failure", "reason": "Simulated upstream timeout (HTTP 503)"}
@@ -470,45 +477,44 @@ async def fetch_fda_drug_label(drug_name: str, simulate_outage: bool = False) ->
         trimmed = _trim_and_audit_fda_record(clean_key, outcome["record"])
         return {
             "isError": False,
-            "status": "success",              # Lesson 108: Typed status enum
+            "status": "success",              # Typed outcome status enum
             "retryable": False,
-            "degraded_fallback": False,       # Lesson 24: Explicit degradation signal
+            "degraded_fallback": False,       # Live authoritative data served
             "source": "Live US FDA OpenFDA API (api.fda.gov/drug/label.json)",
             "data": trimmed,
         }
 
-    # Case 2: OpenFDA confirmed no drug matches (HTTP 404) -> empty_result (Lesson 108)
+    # Case 2: OpenFDA confirmed no drug matches (HTTP 404) -> empty_result
     if status == "empty_result" and clean_key not in VERIFIED_FDA_SNAPSHOTS:
         return {
             "isError": False,
-            "status": "empty_result",         # Reached data source, 0 matches found!
-            "retryable": False,               # NEVER retry a confirmed empty_result!
+            "status": "empty_result",         # Reached data source, 0 matches found
+            "retryable": False,               # Confirmed empty results should never be retried
             "degraded_fallback": False,
             "message": f"Confirmed empty result: No FDA drug label exists matching '{drug_name}'.",
             "suggested_action": "Verify drug spelling or check generic vs brand name. Do NOT retry.",
             "data": None,
         }
 
-    # Case 3: Network blocked / Sandbox offline -> Check if we should return raw access_failure
-    # or verified snapshot fallback with explicit degradation flag (Lesson 24)
+    # Case 3: Upstream network/API outage -> return structured retryable error or degraded snapshot
     if simulate_outage or clean_key not in VERIFIED_FDA_SNAPSHOTS:
         return {
             "isError": True,
-            "status": "access_failure",       # Never reached data source!
-            "retryable": True,                # Access failures ARE retryable with exponential backoff
+            "status": "access_failure",       # Data source could not be reached
+            "retryable": True,                # Transient access failures are safe to retry with backoff
             "error_code": "OPENFDA_UPSTREAM_UNAVAILABLE",
             "message": f"Could not check OpenFDA API for '{drug_name}': {outcome.get('reason')}",
             "context": {"drug_name": drug_name, "endpoint": "api.fda.gov/drug/label.json"},
             "suggested_action": "Retry with exponential backoff up to retry budget, or report 'could not check'.",
         }
 
-    # Verified FDA Snapshot Fallback (when running inside sandboxed offline environment)
+    # Verified FDA Snapshot Fallback (used when running offline, explicitly flagged as degraded)
     trimmed = _trim_and_audit_fda_record(clean_key, VERIFIED_FDA_SNAPSHOTS[clean_key])
     return {
         "isError": False,
         "status": "success",
         "retryable": False,
-        "degraded_fallback": True,            # Lesson 24: Signal degradation explicitly!
+        "degraded_fallback": True,            # Explicit signal that cached snapshot was used
         "fallback_reason": f"Live network unreachable ({outcome.get('reason')}); served verified FDA SPL snapshot.",
         "source": f"Verified FDA SPL Snapshot ({trimmed['set_id']})",
         "data": trimmed,
@@ -538,7 +544,7 @@ async def batch_check_drug_labels(drug_names_csv: str) -> Dict[str, Any]:
                 "reason": res.get("message"),
             })
 
-    # Lesson 34: Return partial_success with separate succeeded and failed lists!
+    # Partial-success reporting preserves completed work instead of failing the entire batch
     overall_status = (
         "success" if not failed else ("partial_success" if succeeded else "access_failure")
     )
@@ -553,7 +559,7 @@ async def batch_check_drug_labels(drug_names_csv: str) -> Dict[str, Any]:
 
 
 # ============================================================================
-# PRIMITIVE 2: RESOURCE (Application-Controlled — Lessons 41-42)
+# PRIMITIVE 2: RESOURCE (Application-Controlled Context)
 # Requires: (1) Stable URI, (2) MIME type, (3) Async read handler
 # ============================================================================
 @mcp.resource(
@@ -582,7 +588,7 @@ async def get_clinical_severity_tiers() -> str:
 
 
 # ============================================================================
-# PRIMITIVE 3: PROMPT TEMPLATE (User-Controlled — Lessons 41-42)
+# PRIMITIVE 3: PROMPT TEMPLATE (User-Controlled Workflow Starter)
 # Minimal required arguments; sensible defaults for optional ones
 # ============================================================================
 @mcp.prompt(name="counterfactual-medication-safety")
@@ -604,7 +610,7 @@ async def counterfactual_medication_safety_prompt(
 
 
 # ============================================================================
-# STEP 3 (Lesson 39): Start the event loop and block when invoked as STDIO server
+# STEP 3: Start the STDIO event loop when executed directly
 # ============================================================================
 if __name__ == "__main__":
     mcp.run()

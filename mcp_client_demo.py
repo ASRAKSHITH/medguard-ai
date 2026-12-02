@@ -72,7 +72,7 @@ def run_demo():
     client = StdioMCPClient(sys.executable, str(SERVER_SCRIPT))
 
     try:
-        # 1. Three-Phase Handshake (Lesson 43)
+        # 1. Three-Phase Handshake (initialize -> response -> notifications/initialized)
         print("\n[1] Running 3-Phase MCP Initialization Handshake...")
         init_resp = client.send_request(
             "initialize",
@@ -110,13 +110,13 @@ def run_demo():
         trim_stats = tool_payload["data"]["_trim_telemetry"]
         print(f"  -> Status: {tool_payload['status']} | Source: {tool_payload['source']}")
         print(
-            f"  -> Context Trim Layer (Lesson 102-103): {trim_stats['raw_bytes']} bytes -> "
+            f"  -> Context Trim Layer: {trim_stats['raw_bytes']} bytes -> "
             f"{trim_stats['trimmed_bytes']} bytes ({trim_stats['reduction_pct']}% bloat removed, "
             f"{trim_stats['discarded_field_count']} noisy fields logged to trim_audit.jsonl!)"
         )
 
-        # 4. Distinguish empty_result vs access_failure (Lesson 108-109)
-        print("\n[4] Testing `empty_result` vs. `access_failure` (Lesson 108-109)...")
+        # 4. Distinguish empty_result vs access_failure
+        print("\n[4] Testing `empty_result` vs. `access_failure` outcome semantics...")
         empty_resp = client.send_request(
             "tools/call",
             {"name": "fetch_fda_drug_label", "arguments": {"drug_name": "nonexistent_drug_999"}},
@@ -141,7 +141,7 @@ def run_demo():
             f"(Network failure -> RETRY WITH BACKOFF)"
         )
 
-        # 5. Batch partial_success (Lesson 34)
+        # 5. Batch partial_success handling
         print("\n[5] Testing Batch `partial_success` (`warfarin, ibuprofen, unknown_drug_xyz`)...")
         batch_resp = client.send_request(
             "tools/call",
@@ -168,7 +168,7 @@ def run_demo():
     finally:
         client.close()
         print("\n" + "=" * 78)
-        print("PHASE 1 VERIFICATION COMPLETE: All MCP Primitives & Exam Guards Verified!")
+        print("MCP CLIENT-SERVER VERIFICATION COMPLETE: All Primitives & Safety Guards Verified!")
         print("=" * 78)
 
 
