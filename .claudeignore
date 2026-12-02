@@ -1,0 +1,10 @@
+# Security exclusions (never expose secrets or runtime logs to LLM context)
+.env
+*.key
+logs/
+
+# Context efficiency exclusions
+__pycache__/
+*.pyc
+.git/
+venv/

@@ -1,0 +1,11 @@
+# Infrastructure-as-Code (IaC) Blueprint for Render.com
+services:
+  - type: web
+    name: medguard-ai
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"

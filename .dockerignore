@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.git/
+.env
+logs/*.jsonl
+open_dashboard.bat
